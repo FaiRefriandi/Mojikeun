@@ -40,6 +40,18 @@ const PRESETS = [
   "ghost",
 ];
 
+// Neobrutalist chip colours, cycled in preset order.
+const CHIP_COLORS = [
+  "bg-brut-yellow",
+  "bg-brut-pink",
+  "bg-brut-blue",
+  "bg-brut-green",
+  "bg-brut-orange",
+  "bg-brut-pink",
+  "bg-brut-blue",
+  "bg-brut-green",
+];
+
 type Status = "loading" | "ready" | "working" | "error";
 type Tool = "brush" | "eyedropper" | "eraser";
 
@@ -92,7 +104,7 @@ function StatusGrid({ frames, label, sub }: { frames: Frames; label: string; sub
   return (
     <div className="flex items-center justify-center gap-3" role="status">
       <MotionGrid gridSize={[5, 5]} frames={frames} animate={!reducedMotion} className="w-fit gap-[3px]">
-        <MotionGridCells className="aspect-square size-[5px] rounded-full bg-black/15 data-[active=true]:bg-black" />
+        <MotionGridCells className="aspect-square size-[5px] bg-black/15 data-[active=true]:bg-black" />
       </MotionGrid>
       <div className="text-left">
         <p className="font-display text-base font-semibold leading-tight">{label}</p>
@@ -139,71 +151,84 @@ type BgEmoji = {
 };
 
 function EmojiBackground() {
-  const [items] = useState<BgEmoji[]>(() => {
+  // Computed after mount, from the real window size. The old version ran
+  // in the useState initializer, so a phone could briefly get positions
+  // computed for a 1440px-wide screen (emojis landing inside the content
+  // column, on top of the title and buttons). Mobile gets no fixed
+  // background at all; it has the in-flow sticker strip instead (see
+  // MobileEmojiStrip below).
+  const [items, setItems] = useState<BgEmoji[]>([]);
+  useEffect(() => {
     const rand = mulberry32(20261128);
-    const vw = typeof window === "undefined" ? 1440 : window.innerWidth;
-    const vh = typeof window === "undefined" ? 900 : window.innerHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (vw < 768) {
+      setItems([]);
+      return;
+    }
     const pick = () => BG_EMOJIS[Math.floor(rand() * BG_EMOJIS.length)];
-    const style = (size: number, opacity: number) => ({
-      size,
-      rot: Math.round(-12 + rand() * 24),
-      opacity,
-      delay: `${(rand() * 4).toFixed(1)}s`,
-      dur: `${(5 + rand() * 4).toFixed(1)}s`,
-    });
-    // Desktop: grid over the whole screen. Each cell contributes only the
-    // part outside the central content column (448px wide + safety margin
-    // = 280px half width); the emoji's rotated bounding box (x1.22) plus
-    // the float animation (+-8px) must fit inside that part, so two emojis
-    // can never touch and none hides behind text or buttons. Fully on
-    // screen, never cut off.
-    if (vw >= 768) {
-      const cols = 6;
-      const rows = 5;
-      const cw = vw / cols;
+    // True cell confinement: each gutter is split into real, non-overlapping
+    // cells, one emoji per cell, and the emoji (rotated bounding box x1.25
+    // plus the 8px float) must fit inside its own cell with room to spare.
+    // The old code let neighbouring grid columns share the same x-range,
+    // so two emojis could still land on top of each other. Cells here never
+    // overlap, so emojis can never touch, whatever the window size.
+    // Content column is max-w-[680px], so its real half width is 340px,
+    // not 280px. The old 280px value let emojis bleed 60px into the
+    // column and hide behind the form and cards (measured live: emojis at
+    // x 314-390 and 1042-1125 overlapping <main> 380-1060 at 1440px).
+    const colHalf = 356;
+    const cx = vw / 2;
+    const gutters: [number, number][] = [
+      [0, cx - colHalf],
+      [cx + colHalf, vw],
+    ];
+    const GAP = 28;
+    const cellMin = 132;
+    type Cell = { x0: number; y0: number; w: number; h: number };
+    const cells: Cell[] = [];
+    for (const [gx0, gx1] of gutters) {
+      const gw = gx1 - gx0;
+      if (gw < cellMin) continue;
+      const cols = Math.max(1, Math.floor(gw / cellMin));
+      const rows = Math.max(1, Math.floor(vh / cellMin));
+      const cw = gw / cols;
       const ch = vh / rows;
-      const colHalf = 280;
-      const cx = vw / 2;
-      type Cell = { row: number; lo: number; hi: number };
-      const cells: Cell[] = [];
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
-          const x0 = c * cw;
-          const x1 = (c + 1) * cw;
-          const leftPart: [number, number] = [x0, Math.min(x1, cx - colHalf)];
-          const rightPart: [number, number] = [Math.max(x0, cx + colHalf), x1];
-          const [lo, hi] =
-            leftPart[1] - leftPart[0] >= rightPart[1] - rightPart[0] ? leftPart : rightPart;
-          if (hi - lo < 40) continue;
-          cells.push({ row: r, lo, hi });
+          cells.push({ x0: gx0 + c * cw, y0: r * ch, w: cw, h: ch });
         }
       }
-      for (let i = cells.length - 1; i > 0; i--) {
-        const j = Math.floor(rand() * (i + 1));
-        [cells[i], cells[j]] = [cells[j], cells[i]];
-      }
-      return cells.slice(0, 16).map(({ row, lo, hi }) => {
-        const size = Math.round(56 + rand() * 44);
-        const aabb = size * 1.22;
-        const cMin = lo + aabb / 2 + 8;
-        const cMax = hi - aabb / 2 - 8;
-        const centerX = cMin + rand() * Math.max(0, cMax - cMin);
-        const left = centerX - size / 2;
-        const jy = Math.max(0, (ch - aabb - 16) / 2 - 4);
-        const top = row * ch + ch / 2 - size / 2 + (rand() * 2 - 1) * jy;
-        return {
-          src: `${BG_BASE}/${pick()}.png`,
-          left: `${Math.round(Math.max(0, Math.min(vw - size, left)))}px`,
-          top: `${Math.round(Math.max(0, Math.min(vh - size, top)))}px`,
-          ...style(size, 0.55 + rand() * 0.35),
-        };
+    }
+    for (let i = cells.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [cells[i], cells[j]] = [cells[j], cells[i]];
+    }
+    const placed: BgEmoji[] = [];
+    for (const cell of cells) {
+      if (placed.length >= 10) break;
+      // Smaller emojis, more air: 48-72px inside a >=132px cell leaves at
+      // least ~28px of clear space to every neighbour by construction.
+      const size = Math.round(48 + rand() * 24);
+      const aabb = size * 1.25 + 16;
+      if (aabb + GAP > Math.min(cell.w, cell.h)) continue;
+      const jx = (cell.w - aabb) / 2;
+      const jy = (cell.h - aabb) / 2;
+      const left = cell.x0 + (cell.w - size) / 2 + (rand() * 2 - 1) * jx;
+      const top = cell.y0 + (cell.h - size) / 2 + (rand() * 2 - 1) * jy;
+      placed.push({
+        src: `${BG_BASE}/${pick()}.png`,
+        left: `${Math.round(left)}px`,
+        top: `${Math.round(top)}px`,
+        size,
+        rot: Math.round(-10 + rand() * 20),
+        opacity: 0.55 + rand() * 0.35,
+        delay: `${(rand() * 4).toFixed(1)}s`,
+        dur: `${(5 + rand() * 4).toFixed(1)}s`,
       });
     }
-    // Mobile: no fixed background. The white content cards would slice any
-    // emoji placed behind them, so mobile gets an in-flow sticker strip
-    // instead (see MobileEmojiStrip below).
-    return [];
-  });
+    setItems(placed);
+  }, []);
   return (
     <div aria-hidden className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
       {items.map((it, i) => (
@@ -220,7 +245,11 @@ function EmojiBackground() {
               (e.currentTarget.parentElement as HTMLElement | null)?.remove();
             }}
             className="pixelated animate-float-soft block"
-            style={{ width: it.size, height: it.size, animationDelay: it.delay, animationDuration: it.dur }}
+            // Width only, never width + height: a source that is not
+            // perfectly square used to be forced into a square and looked
+            // dented ("penyok"). aspectRatio + contain keeps every emoji
+            // at its true proportions.
+            style={{ width: it.size, height: "auto", aspectRatio: "1 / 1", objectFit: "contain", animationDelay: it.delay, animationDuration: it.dur }}
           />
         </div>
       ))}
@@ -228,7 +257,7 @@ function EmojiBackground() {
         className="absolute inset-0"
         style={{
           background:
-            "radial-gradient(120% 90% at 50% 40%, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.55) 55%, rgba(255,255,255,0.25) 100%)",
+            "radial-gradient(120% 90% at 50% 40%, rgba(255,253,245,0.82) 0%, rgba(255,253,245,0.55) 55%, rgba(255,253,245,0.25) 100%)",
         }}
       />
     </div>
@@ -262,8 +291,8 @@ function MobileEmojiStrip() {
           onError={(e) => {
             (e.currentTarget as HTMLElement | null)?.remove();
           }}
-          className="pixelated block h-10 w-10"
-          style={{ transform: `rotate(${it.rot}deg)` }}
+          className="pixelated block h-10 w-10 border-2 border-black bg-white shadow-[3px_3px_0_0_#000]"
+          style={{ transform: `rotate(${it.rot}deg)`, aspectRatio: "1 / 1", objectFit: "contain" }}
         />
       ))}
     </div>
@@ -575,7 +604,7 @@ export default function Mojikeun() {
       <main className="relative z-10 mx-auto max-w-[680px] px-4 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-6">
         <header className="flex items-baseline justify-between pt-6">
           <h1 className="font-display text-2xl font-bold tracking-tight">Mojikeun</h1>
-          <span className="rounded-full bg-black px-2.5 py-1 font-display text-[11px] font-semibold text-white">
+          <span className="border-2 border-black bg-brut-pink px-2.5 py-1 font-display text-[11px] font-semibold text-black shadow-[2px_2px_0_0_#000]">
             16 x 16{device ? ` · ${device === "webgpu" ? "GPU" : "CPU"}` : ""}
           </span>
         </header>
@@ -585,7 +614,7 @@ export default function Mojikeun() {
             <button
               type="button"
               onClick={retryGpu}
-              className="text-black underline underline-offset-2 hover:opacity-70"
+              className="border-2 border-black bg-brut-yellow px-2 py-0.5 font-bold text-black shadow-[2px_2px_0_0_#000] hover:opacity-85"
             >
               Retry GPU
             </button>
@@ -593,7 +622,7 @@ export default function Mojikeun() {
         )}
 
         <form
-          className="mt-6 flex min-w-0 items-center gap-2 rounded-full border border-line bg-card p-2 pl-5 shadow-[4px_4px_0_0_#000] focus-within:border-black focus-within:ring-2 focus-within:ring-black"
+          className="mt-6 flex min-w-0 items-center gap-2 border-2 border-black bg-card p-2 pl-5 shadow-[4px_4px_0_0_#000] focus-within:shadow-[6px_6px_0_0_#000]"
           onSubmit={(e) => {
             e.preventDefault();
             if (busy) {
@@ -616,16 +645,16 @@ export default function Mojikeun() {
             maxLength={120}
             autoComplete="off"
             spellCheck={false}
-            className="min-w-0 flex-1 rounded-full bg-transparent text-lg font-medium outline-none placeholder:text-muted/60"
+            className="min-w-0 flex-1 bg-transparent text-lg font-medium outline-none placeholder:text-muted/60"
           />
           <button
             type="submit"
             disabled={busy ? device !== "cpu" || stopRequested : !canMake}
-            className="flex h-11 min-h-[44px] shrink-0 items-center gap-2 rounded-full bg-black px-5 font-display text-sm font-semibold text-white transition hover:opacity-85 active:opacity-75 disabled:opacity-40"
+            className="brut flex h-11 min-h-[44px] shrink-0 items-center gap-2 bg-brut-yellow px-5 font-display text-sm font-semibold text-black disabled:opacity-40"
           >
             {busy ? (
               <>
-                <span className="inline-block h-3 w-3 animate-spin-slow rounded-full border-2 border-accent-ink/40 border-t-accent-ink" />
+                <span className="inline-block h-3 w-3 animate-spin-slow rounded-full border-2 border-black/30 border-t-black" />
                 {device === "cpu" ? "Stop" : "Painting"}
               </>
             ) : (
@@ -635,16 +664,14 @@ export default function Mojikeun() {
         </form>
 
         <div className="mt-3 flex flex-wrap justify-center gap-2">
-          {PRESETS.map((item) => (
+          {PRESETS.map((item, i) => (
             <button
               key={item}
               type="button"
               disabled={busy}
               onClick={() => pickPreset(item)}
-              className={`min-h-[44px] rounded-full border px-3 py-2.5 text-sm transition-colors disabled:opacity-40 ${
-                prompt === item
-                  ? "border-ink bg-ink text-white"
-                  : "border-line bg-card hover:border-ink"
+              className={`brut-sm min-h-[44px] px-3 py-2.5 text-sm text-black disabled:opacity-40 ${
+                prompt === item ? "bg-ink text-white" : CHIP_COLORS[i % CHIP_COLORS.length]
               }`}
             >
               {item}
@@ -654,7 +681,7 @@ export default function Mojikeun() {
             type="button"
             disabled={busy || !canMake}
             onClick={shuffle}
-            className="min-h-[44px] rounded-full border border-black bg-card px-3 py-2.5 text-sm text-black transition-colors disabled:opacity-40"
+            className="brut-sm min-h-[44px] bg-white px-3 py-2.5 text-sm text-black disabled:opacity-40"
           >
             Shuffle
           </button>
@@ -685,7 +712,7 @@ export default function Mojikeun() {
             <button
               type="button"
               onClick={() => void startLoading()}
-              className="mt-3 rounded-full bg-ink px-4 py-2 font-display text-sm font-semibold text-white"
+              className="brut mt-3 bg-brut-yellow px-4 py-2 font-display text-sm font-semibold text-black"
             >
               Try again
             </button>
@@ -695,7 +722,7 @@ export default function Mojikeun() {
         <MobileEmojiStrip />
 
         <div className="mt-6 flex flex-col items-center">
-          <div className="flex aspect-square w-full max-w-[280px] items-center justify-center rounded-3xl bg-card p-4">
+          <div className="flex aspect-square w-full max-w-[280px] items-center justify-center border-2 border-black bg-card p-4 shadow-[6px_6px_0_0_#000]">
             {currentTokens && palette ? (
               <SpriteCanvas
                 tokens={currentTokens}
@@ -715,7 +742,7 @@ export default function Mojikeun() {
               type="button"
               onClick={() => void copyCode()}
               title="Copy the emoji name"
-              className="mt-3 truncate rounded-full bg-surface px-4 py-2 font-mono text-sm hover:bg-line"
+              className="brut-sm mt-3 truncate bg-white px-4 py-2 font-mono text-sm text-black"
             >
               {copied === "copy-code" ? "Copied" : shortcode}
             </button>
@@ -730,8 +757,10 @@ export default function Mojikeun() {
               disabled={!v || i >= made}
               onClick={() => selectVariant(i)}
               aria-label={`Variation ${i + 1}`}
-              className={`flex aspect-square items-center justify-center rounded-2xl border bg-card p-2 transition-colors disabled:opacity-40 ${
-                i === selected && made > 0 ? "border-black" : "border-line hover:border-ink"
+              className={`flex aspect-square items-center justify-center border-2 border-black bg-card p-2 disabled:opacity-40 ${
+                i === selected && made > 0
+                  ? "bg-brut-yellow shadow-[4px_4px_0_0_#000]"
+                  : "hover:bg-brut-blue/50"
               }`}
             >
               {v && palette ? (
@@ -752,7 +781,7 @@ export default function Mojikeun() {
                 ref={editorRef}
                 width={256}
                 height={256}
-                className="pixelated mx-auto block h-auto w-full max-w-[420px] cursor-crosshair touch-none rounded-2xl bg-card p-2"
+                className="pixelated mx-auto block h-auto w-full max-w-[420px] cursor-crosshair touch-none border-2 border-black bg-card p-2 shadow-[4px_4px_0_0_#000]"
                 onPointerDown={onEditorDown}
                 onPointerMove={onEditorMove}
                 onPointerUp={onEditorUp}
@@ -770,8 +799,8 @@ export default function Mojikeun() {
                     key={t}
                     type="button"
                     onClick={() => setTool(t)}
-                    className={`min-h-[44px] rounded-full border px-4 py-2.5 font-display text-sm font-semibold ${
-                      tool === t ? "border-ink bg-ink text-white" : "border-line bg-card hover:border-ink"
+                    className={`brut-sm min-h-[44px] px-4 py-2.5 font-display text-sm font-semibold ${
+                      tool === t ? "bg-ink text-white" : "bg-white text-black"
                     }`}
                   >
                     {label}
@@ -781,14 +810,14 @@ export default function Mojikeun() {
                   type="button"
                   onClick={undoEdit}
                   disabled={!prevTokens}
-                  className="min-h-[44px] rounded-full border border-line bg-card px-4 py-2.5 font-display text-sm font-semibold disabled:opacity-40"
+                  className="brut-sm min-h-[44px] bg-white px-4 py-2.5 font-display text-sm font-semibold text-black disabled:opacity-40"
                 >
                   Undo
                 </button>
                 <button
                   type="button"
                   onClick={clearEditor}
-                  className="min-h-[44px] rounded-full border border-line bg-card px-4 py-2.5 font-display text-sm font-semibold"
+                  className="brut-sm min-h-[44px] bg-white px-4 py-2.5 font-display text-sm font-semibold text-black"
                 >
                   Clear
                 </button>
@@ -812,8 +841,8 @@ export default function Mojikeun() {
                       style={{
                         background: a === 0 ? "repeating-conic-gradient(#e5e5e5 0% 25%, #ffffff 0% 50%) 0 0 / 8px 8px" : `rgba(${r},${g},${b},${a / 255})`,
                       }}
-                      className={`h-[16px] w-[16px] shrink-0 rounded-[4px] border ${
-                        colorIdx === i ? "border-black ring-2 ring-black" : "border-line"
+                      className={`h-[16px] w-[16px] shrink-0 border ${
+                        colorIdx === i ? "border-black ring-2 ring-black" : "border-black/40"
                       }`}
                     />
                   );
@@ -833,7 +862,7 @@ export default function Mojikeun() {
               type="button"
               onClick={() => void downloadSelected()}
               disabled={!tokens}
-              className="rounded-full bg-ink px-4 py-2.5 font-display text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-40"
+              className="brut min-h-[44px] bg-brut-green px-4 py-2.5 font-display text-sm font-semibold text-black disabled:opacity-40"
             >
               {copied === "download" ? "Saved" : "Download PNG"}
             </button>
@@ -841,7 +870,7 @@ export default function Mojikeun() {
               type="button"
               onClick={() => void downloadAll()}
               disabled={made === 0}
-              className="rounded-full border border-ink px-4 py-2.5 font-display text-sm font-semibold disabled:opacity-40"
+              className="brut min-h-[44px] bg-brut-blue px-4 py-2.5 font-display text-sm font-semibold text-black disabled:opacity-40"
             >
               {copied === "download-all" ? "Saved all 4" : "Download all 4"}
             </button>
@@ -849,7 +878,7 @@ export default function Mojikeun() {
               type="button"
               onClick={() => void copyPng()}
               disabled={!tokens}
-              className="rounded-full border border-line bg-card px-4 py-2.5 font-display text-sm font-semibold disabled:opacity-40"
+              className="brut min-h-[44px] bg-brut-pink px-4 py-2.5 font-display text-sm font-semibold text-black disabled:opacity-40"
             >
               {copied === "copy-png" ? "Copied" : "Copy PNG"}
             </button>

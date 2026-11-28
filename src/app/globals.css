@@ -7,7 +7,7 @@
 @tailwind utilities;
 
 :root {
-  --bg: #ffffff;
+  --bg: #fffdf5;
   --surface: #f5f5f5;
   --ink: #000000;
   --muted: #737373;
@@ -27,8 +27,42 @@ body {
 }
 
 ::selection {
-  background: #000000;
-  color: #ffffff;
+  background: #ffdc58;
+  color: #000000;
+}
+
+/* Neobrutalist hard-shadow buttons: press = sink into the page. */
+@layer components {
+  .brut {
+    border: 2px solid #000;
+    box-shadow: 4px 4px 0 0 #000;
+    transition:
+      transform 0.1s ease,
+      box-shadow 0.1s ease;
+  }
+  .brut:not(:disabled):hover {
+    transform: translate(-1px, -1px);
+    box-shadow: 5px 5px 0 0 #000;
+  }
+  .brut:not(:disabled):active {
+    transform: translate(2px, 2px);
+    box-shadow: 2px 2px 0 0 #000;
+  }
+  .brut-sm {
+    border: 2px solid #000;
+    box-shadow: 3px 3px 0 0 #000;
+    transition:
+      transform 0.1s ease,
+      box-shadow 0.1s ease;
+  }
+  .brut-sm:not(:disabled):hover {
+    transform: translate(-1px, -1px);
+    box-shadow: 4px 4px 0 0 #000;
+  }
+  .brut-sm:not(:disabled):active {
+    transform: translate(2px, 2px);
+    box-shadow: 1px 1px 0 0 #000;
+  }
 }
 
 canvas.pixelated,
@@ -46,8 +80,8 @@ img.pixelated {
   width: 6px;
 }
 .scroll-thin::-webkit-scrollbar-thumb {
-  background: #a3a3a3;
-  border-radius: 3px;
+  background: #000000;
+  border-radius: 0;
 }
 
 @keyframes spin-slow {
@@ -76,6 +110,10 @@ img.pixelated {
 @media (prefers-reduced-motion: reduce) {
   .animate-float-soft {
     animation: none;
+  }
+  .brut,
+  .brut-sm {
+    transition: none;
   }
   html {
     scroll-behavior: auto;
