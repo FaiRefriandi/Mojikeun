@@ -146,62 +146,63 @@ function EmojiBackground() {
     const pick = () => BG_EMOJIS[Math.floor(rand() * BG_EMOJIS.length)];
     const style = (size: number, opacity: number) => ({
       size,
-      rot: Math.round(-14 + rand() * 28),
+      rot: Math.round(-12 + rand() * 24),
       opacity,
       delay: `${(rand() * 4).toFixed(1)}s`,
       dur: `${(5 + rand() * 4).toFixed(1)}s`,
     });
-    // Desktop: jittered grid, one emoji per cell, never inside the central
-    // content column (448px wide + safety margin = 280px half width).
+    // Desktop: grid over the whole screen. Each cell contributes only the
+    // part outside the central content column (448px wide + safety margin
+    // = 280px half width); the emoji's rotated bounding box (x1.22) plus
+    // the float animation (+-8px) must fit inside that part, so two emojis
+    // can never touch and none hides behind text or buttons. Fully on
+    // screen, never cut off.
     if (vw >= 768) {
       const cols = 6;
       const rows = 5;
       const cw = vw / cols;
       const ch = vh / rows;
-      const cells = Array.from({ length: cols * rows }, (_, i) => i);
+      const colHalf = 280;
+      const cx = vw / 2;
+      type Cell = { row: number; lo: number; hi: number };
+      const cells: Cell[] = [];
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x0 = c * cw;
+          const x1 = (c + 1) * cw;
+          const leftPart: [number, number] = [x0, Math.min(x1, cx - colHalf)];
+          const rightPart: [number, number] = [Math.max(x0, cx + colHalf), x1];
+          const [lo, hi] =
+            leftPart[1] - leftPart[0] >= rightPart[1] - rightPart[0] ? leftPart : rightPart;
+          if (hi - lo < 40) continue;
+          cells.push({ row: r, lo, hi });
+        }
+      }
       for (let i = cells.length - 1; i > 0; i--) {
         const j = Math.floor(rand() * (i + 1));
         [cells[i], cells[j]] = [cells[j], cells[i]];
       }
-      const colHalf = 280;
-      const cx = vw / 2;
-      return cells.slice(0, 16).map((cell) => {
-        const col = cell % cols;
-        const row = Math.floor(cell / cols);
-        const size = Math.round(56 + rand() * 64);
-        let left = col * cw + cw * (0.2 + rand() * 0.6) - size / 2;
-        const top = row * ch + ch * (0.2 + rand() * 0.6) - size / 2;
-        if (left + size > cx - colHalf && left < cx + colHalf) {
-          left = col * cw + cw / 2 < cx ? cx - colHalf - size : cx + colHalf;
-        }
-        left = Math.max(-size * 0.45, Math.min(vw - size * 0.55, left));
+      return cells.slice(0, 16).map(({ row, lo, hi }) => {
+        const size = Math.round(56 + rand() * 44);
+        const aabb = size * 1.22;
+        const cMin = lo + aabb / 2 + 8;
+        const cMax = hi - aabb / 2 - 8;
+        const centerX = cMin + rand() * Math.max(0, cMax - cMin);
+        const left = centerX - size / 2;
+        const jy = Math.max(0, (ch - aabb - 16) / 2 - 4);
+        const top = row * ch + ch / 2 - size / 2 + (rand() * 2 - 1) * jy;
         return {
           src: `${BG_BASE}/${pick()}.png`,
-          left: `${Math.round(left)}px`,
-          top: `${Math.round(Math.max(-size * 0.4, Math.min(vh - size * 0.6, top)))}px`,
+          left: `${Math.round(Math.max(0, Math.min(vw - size, left)))}px`,
+          top: `${Math.round(Math.max(0, Math.min(vh - size, top)))}px`,
           ...style(size, 0.55 + rand() * 0.35),
         };
       });
     }
-    // Mobile: no free background space in the middle, so emojis only peek in
-    // from the left/right screen edges, below the header, one per row.
-    const rows = 8;
-    const top0 = 110;
-    const rh = (vh - top0 - 30) / rows;
-    return Array.from({ length: rows }, (_, row) => {
-      const size = Math.round(40 + rand() * 24);
-      const leftSide = rand() < 0.5;
-      const left = leftSide
-        ? -size * (0.2 + rand() * 0.35)
-        : vw - size * (0.45 + rand() * 0.35);
-      const top = top0 + row * rh + (rh - size) * rand();
-      return {
-        src: `${BG_BASE}/${pick()}.png`,
-        left: `${Math.round(left)}px`,
-        top: `${Math.round(top)}px`,
-        ...style(size, 0.5 + rand() * 0.25),
-      };
-    });
+    // Mobile: no fixed background. The white content cards would slice any
+    // emoji placed behind them, so mobile gets an in-flow sticker strip
+    // instead (see MobileEmojiStrip below).
+    return [];
   });
   return (
     <div aria-hidden className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
@@ -230,6 +231,41 @@ function EmojiBackground() {
             "radial-gradient(120% 90% at 50% 40%, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.55) 55%, rgba(255,255,255,0.25) 100%)",
         }}
       />
+    </div>
+  );
+}
+
+// Mobile sticker strip: 6 different emojis in one flex row, fully visible,
+// never overlapping. Lives in the document flow (mobile only), so no white
+// card can slice them the way a fixed background would.
+function MobileEmojiStrip() {
+  const [items] = useState(() => {
+    const rand = mulberry32(20261128);
+    const names = [...BG_EMOJIS];
+    for (let i = names.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [names[i], names[j]] = [names[j], names[i]];
+    }
+    return names.slice(0, 6).map((name) => ({
+      src: `${BG_BASE}/${name}.png`,
+      rot: Math.round(-10 + rand() * 20),
+    }));
+  });
+  return (
+    <div aria-hidden className="mt-6 flex items-center justify-between px-2 md:hidden">
+      {items.map((it, i) => (
+        <img
+          key={i}
+          src={it.src}
+          alt=""
+          draggable={false}
+          onError={(e) => {
+            (e.currentTarget as HTMLElement | null)?.remove();
+          }}
+          className="pixelated block h-10 w-10"
+          style={{ transform: `rotate(${it.rot}deg)` }}
+        />
+      ))}
     </div>
   );
 }
@@ -655,6 +691,8 @@ export default function Mojikeun() {
             </button>
           </div>
         )}
+
+        <MobileEmojiStrip />
 
         <div className="mt-6 flex flex-col items-center">
           <div className="flex aspect-square w-full max-w-[280px] items-center justify-center rounded-3xl bg-card p-4">
