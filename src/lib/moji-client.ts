@@ -134,6 +134,25 @@ function rememberForceCpu() {
   }
 }
 
+/** True when a past bad GPU run or crash locked this browser to CPU. */
+export function isForceCpuSet(): boolean {
+  try {
+    return localStorage.getItem(FORCE_CPU_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Clear the CPU lock so the next load tries WebGPU again. */
+export function clearForceCpu(): void {
+  try {
+    localStorage.removeItem(FORCE_CPU_KEY);
+    localStorage.removeItem(LOADING_KEY);
+  } catch {
+    // Storage blocked: nothing to clear.
+  }
+}
+
 /**
  * Download the models, start the worker, and resolve once it is ready.
  * onProgress gets { stage, loaded, total }.

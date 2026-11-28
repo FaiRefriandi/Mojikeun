@@ -2,8 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  MotionGrid,
+  MotionGridCells,
+  type Frames,
+} from "@animate-ui/react/primitives/motion-grid";
+import {
   MojiClient,
+  clearForceCpu,
   crashedLastTime,
+  isForceCpuSet,
   loadEngine,
   type LoadStage,
   type Progress,
@@ -35,6 +42,197 @@ const PRESETS = [
 
 type Status = "loading" | "ready" | "working" | "error";
 type Tool = "brush" | "eyedropper" | "eraser";
+
+// --- Motion-grid status frames (animate-ui motion-grid primitive) ---
+const importingFrames = [
+  [[2, 2]],
+  [[1, 2], [2, 1], [2, 3], [3, 2]],
+  [[2, 2], [0, 2], [1, 1], [1, 3], [2, 0], [2, 4], [3, 1], [3, 3], [4, 2]],
+  [[0, 1], [0, 3], [1, 0], [1, 2], [1, 4], [2, 1], [2, 3], [3, 0], [3, 2], [3, 4], [4, 1], [4, 3]],
+  [[0, 0], [0, 2], [0, 4], [1, 1], [1, 3], [2, 0], [2, 2], [2, 4], [3, 1], [3, 3], [4, 0], [4, 2], [4, 4]],
+  [[0, 1], [0, 3], [1, 0], [1, 2], [1, 4], [2, 1], [2, 3], [3, 0], [3, 2], [3, 4], [4, 1], [4, 3]],
+  [[0, 0], [0, 2], [0, 4], [1, 1], [1, 3], [2, 0], [2, 4], [3, 1], [3, 3], [4, 0], [4, 2], [4, 4]],
+  [[0, 1], [1, 0], [3, 0], [4, 1], [0, 3], [1, 4], [3, 4], [4, 3]],
+  [[0, 0], [0, 4], [4, 0], [4, 4]],
+  [],
+] as Frames;
+
+const initializingFrames = [
+  [],
+  [[1, 0], [3, 0]],
+  [[1, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1], [4, 1]],
+  [[1, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [0, 2], [1, 2], [2, 2], [3, 2], [4, 2]],
+  [[1, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [0, 2], [1, 2], [2, 2], [3, 2], [4, 2], [1, 3], [2, 3], [3, 3]],
+  [[1, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1], [4, 1], [0, 2], [1, 2], [2, 2], [3, 2], [4, 2], [1, 3], [2, 3], [3, 3], [2, 4]],
+  [[1, 2], [2, 1], [2, 2], [2, 3], [3, 2]],
+  [[2, 2]],
+  [],
+] as Frames;
+
+const busyFrames = [
+  [[0, 1], [0, 2], [0, 3], [1, 2], [4, 1], [4, 2], [4, 3]],
+  [[0, 1], [0, 2], [0, 3], [2, 3], [4, 2], [4, 3], [4, 4]],
+  [[0, 1], [0, 2], [0, 3], [3, 4], [4, 2], [4, 3], [4, 4]],
+  [[0, 1], [0, 2], [0, 3], [2, 3], [4, 2], [4, 3], [4, 4]],
+  [[0, 0], [0, 1], [0, 2], [1, 2], [4, 2], [4, 3], [4, 4]],
+  [[0, 0], [0, 1], [0, 2], [2, 1], [4, 1], [4, 2], [4, 3]],
+  [[0, 0], [0, 1], [0, 2], [3, 0], [4, 0], [4, 1], [4, 2]],
+  [[0, 1], [0, 2], [0, 3], [2, 1], [4, 0], [4, 1], [4, 2]],
+] as Frames;
+
+function StatusGrid({ frames, label, sub }: { frames: Frames; label: string; sub?: string }) {
+  const [reducedMotion, setReducedMotion] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return (
+    <div className="flex items-center justify-center gap-3" role="status">
+      <MotionGrid gridSize={[5, 5]} frames={frames} animate={!reducedMotion} className="w-fit gap-[3px]">
+        <MotionGridCells className="aspect-square size-[5px] rounded-full bg-black/15 data-[active=true]:bg-black" />
+      </MotionGrid>
+      <div className="text-left">
+        <p className="font-display text-base font-semibold leading-tight">{label}</p>
+        {sub ? <p className="font-display text-sm leading-tight text-black/60">{sub}</p> : null}
+      </div>
+    </div>
+  );
+}
+
+// --- Scattered emoji background (Mojikeun-made pixel emoji, hosted on HF) ---
+const BG_EMOJIS = [
+  "apple-bite",
+  "sword",
+  "slice-of-pizza",
+  "punk",
+  "kucing",
+  "ayam-jago",
+  "boba-ice",
+  "sushi",
+  "bakso__1",
+  "bakso",
+];
+const BG_BASE = "https://huggingface.co/Morphkite/Mojikeun/resolve/main/emoji-bg";
+
+function mulberry32(a: number) {
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+type BgEmoji = {
+  src: string;
+  left: string;
+  top: string;
+  size: number;
+  rot: number;
+  opacity: number;
+  delay: string;
+  dur: string;
+};
+
+function EmojiBackground() {
+  const [items] = useState<BgEmoji[]>(() => {
+    const rand = mulberry32(20261128);
+    const vw = typeof window === "undefined" ? 1440 : window.innerWidth;
+    const vh = typeof window === "undefined" ? 900 : window.innerHeight;
+    const pick = () => BG_EMOJIS[Math.floor(rand() * BG_EMOJIS.length)];
+    const style = (size: number, opacity: number) => ({
+      size,
+      rot: Math.round(-14 + rand() * 28),
+      opacity,
+      delay: `${(rand() * 4).toFixed(1)}s`,
+      dur: `${(5 + rand() * 4).toFixed(1)}s`,
+    });
+    // Desktop: jittered grid, one emoji per cell, never inside the central
+    // content column (448px wide + safety margin = 280px half width).
+    if (vw >= 768) {
+      const cols = 6;
+      const rows = 5;
+      const cw = vw / cols;
+      const ch = vh / rows;
+      const cells = Array.from({ length: cols * rows }, (_, i) => i);
+      for (let i = cells.length - 1; i > 0; i--) {
+        const j = Math.floor(rand() * (i + 1));
+        [cells[i], cells[j]] = [cells[j], cells[i]];
+      }
+      const colHalf = 280;
+      const cx = vw / 2;
+      return cells.slice(0, 16).map((cell) => {
+        const col = cell % cols;
+        const row = Math.floor(cell / cols);
+        const size = Math.round(56 + rand() * 64);
+        let left = col * cw + cw * (0.2 + rand() * 0.6) - size / 2;
+        const top = row * ch + ch * (0.2 + rand() * 0.6) - size / 2;
+        if (left + size > cx - colHalf && left < cx + colHalf) {
+          left = col * cw + cw / 2 < cx ? cx - colHalf - size : cx + colHalf;
+        }
+        left = Math.max(-size * 0.45, Math.min(vw - size * 0.55, left));
+        return {
+          src: `${BG_BASE}/${pick()}.png`,
+          left: `${Math.round(left)}px`,
+          top: `${Math.round(Math.max(-size * 0.4, Math.min(vh - size * 0.6, top)))}px`,
+          ...style(size, 0.55 + rand() * 0.35),
+        };
+      });
+    }
+    // Mobile: no free background space in the middle, so emojis only peek in
+    // from the left/right screen edges, below the header, one per row.
+    const rows = 8;
+    const top0 = 110;
+    const rh = (vh - top0 - 30) / rows;
+    return Array.from({ length: rows }, (_, row) => {
+      const size = Math.round(40 + rand() * 24);
+      const leftSide = rand() < 0.5;
+      const left = leftSide
+        ? -size * (0.2 + rand() * 0.35)
+        : vw - size * (0.45 + rand() * 0.35);
+      const top = top0 + row * rh + (rh - size) * rand();
+      return {
+        src: `${BG_BASE}/${pick()}.png`,
+        left: `${Math.round(left)}px`,
+        top: `${Math.round(top)}px`,
+        ...style(size, 0.5 + rand() * 0.25),
+      };
+    });
+  });
+  return (
+    <div aria-hidden className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+      {items.map((it, i) => (
+        <div
+          key={i}
+          className="absolute"
+          style={{ left: it.left, top: it.top, transform: `rotate(${it.rot}deg)`, opacity: it.opacity }}
+        >
+          <img
+            src={it.src}
+            alt=""
+            draggable={false}
+            onError={(e) => {
+              (e.currentTarget.parentElement as HTMLElement | null)?.remove();
+            }}
+            className="pixelated animate-float-soft block"
+            style={{ width: it.size, height: it.size, animationDelay: it.delay, animationDuration: it.dur }}
+          />
+        </div>
+      ))}
+      <div
+        className="absolute inset-0"
+        style={{
+          background:
+            "radial-gradient(120% 90% at 50% 40%, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.55) 55%, rgba(255,255,255,0.25) 100%)",
+        }}
+      />
+    </div>
+  );
+}
 
 function SpriteCanvas({
   tokens,
@@ -83,6 +281,8 @@ export default function Mojikeun() {
   const [made, setMade] = useState(0);
   const [selected, setSelected] = useState(0);
   const [step, setStep] = useState(0);
+  const [round, setRound] = useState(0);
+  const [cpuLocked, setCpuLocked] = useState(false);
   const [stopRequested, setStopRequested] = useState(false);
 
   const [palette, setPalette] = useState<Uint8ClampedArray | null>(null);
@@ -124,6 +324,7 @@ export default function Mojikeun() {
       clientRef.current = client;
       setPalette(client.palette);
       setDevice(client.device);
+      setCpuLocked(client.device === "cpu" && isForceCpuSet());
       setColorIdx(nearestPaletteIndex(client.palette, 194, 80, 27));
       setStatus("ready");
     } catch (e) {
@@ -157,6 +358,7 @@ export default function Mojikeun() {
       try {
         for (let r = 0; r < rounds && !stopRef.current; r++) {
           setStep(0);
+          setRound(r + 1);
           seedRef.current = (seedRef.current * 7919 + 17) % 2147483647;
           const x = await client.generate(clean, {
             n: perRun,
@@ -197,6 +399,13 @@ export default function Mojikeun() {
     },
     [status],
   );
+
+  const retryGpu = () => {
+    clearForceCpu();
+    const url = new URL(location.href);
+    url.searchParams.delete("cpu");
+    location.href = url.toString();
+  };
 
   const shuffle = () => {
     const v = Math.floor(Math.random() * 2147483647);
@@ -323,26 +532,32 @@ export default function Mojikeun() {
   const canMake = status === "ready" && !!prompt.trim();
   const currentTokens = tokens ?? (made > 0 ? (variants[selected]?.tokens ?? null) : null);
   const currentMasked = tokens ? null : (variants[selected]?.masked ?? null);
-  const statusLine =
-    status === "loading"
-      ? loadStage === "download"
-        ? `Loading model, ${Math.round(downloadFrac * 100)}%`
-        : "Loading model"
-      : status === "working"
-        ? `Painting, step ${step} of ${STEPS}`
-        : "";
-  const statusFrac = status === "loading" ? downloadFrac : status === "working" ? step / STEPS : 0;
 
   return (
-    <div className="min-h-screen bg-ground text-ink">
-      <main className="mx-auto max-w-[680px] px-4 pb-12 sm:px-6">
+    <div className="relative min-h-screen overflow-x-hidden bg-ground text-ink">
+      <EmojiBackground />
+      <main className="relative z-10 mx-auto max-w-[680px] px-4 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-6">
         <header className="flex items-baseline justify-between pt-6">
-          <h1 className="font-display text-lg font-bold tracking-tight">Mojikeun</h1>
-          <span className="font-mono text-[11px] text-muted">16 x 16</span>
+          <h1 className="font-display text-2xl font-bold tracking-tight">Mojikeun</h1>
+          <span className="rounded-full bg-black px-2.5 py-1 font-display text-[11px] font-semibold text-white">
+            16 x 16{device ? ` · ${device === "webgpu" ? "GPU" : "CPU"}` : ""}
+          </span>
         </header>
+        {cpuLocked && status !== "working" && (
+          <p className="mt-2 text-center font-mono text-[11px] leading-relaxed text-muted">
+            Running on CPU. Images appear one by one.{" "}
+            <button
+              type="button"
+              onClick={retryGpu}
+              className="text-black underline underline-offset-2 hover:opacity-70"
+            >
+              Retry GPU
+            </button>
+          </p>
+        )}
 
         <form
-          className="mt-6 flex min-w-0 items-center gap-2 rounded-full border border-line bg-card p-2 pl-5 shadow-sm focus-within:border-accent focus-within:ring-2 focus-within:ring-accent"
+          className="mt-6 flex min-w-0 items-center gap-2 rounded-full border border-line bg-card p-2 pl-5 shadow-[4px_4px_0_0_#000] focus-within:border-black focus-within:ring-2 focus-within:ring-black"
           onSubmit={(e) => {
             e.preventDefault();
             if (busy) {
@@ -370,7 +585,7 @@ export default function Mojikeun() {
           <button
             type="submit"
             disabled={busy ? device !== "cpu" || stopRequested : !canMake}
-            className="flex h-11 shrink-0 items-center gap-2 rounded-full bg-accent px-5 font-display text-sm font-semibold text-accent-ink transition hover:brightness-110 active:brightness-95 disabled:opacity-40"
+            className="flex h-11 min-h-[44px] shrink-0 items-center gap-2 rounded-full bg-black px-5 font-display text-sm font-semibold text-white transition hover:opacity-85 active:opacity-75 disabled:opacity-40"
           >
             {busy ? (
               <>
@@ -390,7 +605,7 @@ export default function Mojikeun() {
               type="button"
               disabled={busy}
               onClick={() => pickPreset(item)}
-              className={`rounded-full border px-3 py-2 text-sm transition-colors disabled:opacity-40 ${
+              className={`min-h-[44px] rounded-full border px-3 py-2.5 text-sm transition-colors disabled:opacity-40 ${
                 prompt === item
                   ? "border-ink bg-ink text-white"
                   : "border-line bg-card hover:border-ink"
@@ -403,21 +618,29 @@ export default function Mojikeun() {
             type="button"
             disabled={busy || !canMake}
             onClick={shuffle}
-            className="rounded-full border border-accent bg-card px-3 py-2 text-sm text-accent transition-colors disabled:opacity-40"
+            className="min-h-[44px] rounded-full border border-black bg-card px-3 py-2.5 text-sm text-black transition-colors disabled:opacity-40"
           >
             Shuffle
           </button>
         </div>
 
         {(status === "loading" || status === "working") && (
-          <div className="mt-5" role="status">
-            <p className="text-center font-mono text-xs text-muted">{statusLine}</p>
-            <div className="mx-auto mt-2 h-1.5 w-48 overflow-hidden rounded-full bg-surface">
-              <div
-                className="h-full bg-accent transition-all"
-                style={{ width: `${statusFrac * 100}%` }}
-              />
-            </div>
+          <div className="mt-5">
+            <StatusGrid
+              frames={status === "loading" ? (loadStage === "download" ? importingFrames : initializingFrames) : busyFrames}
+              label={
+                status === "loading"
+                  ? "Loading model"
+                  : device === "cpu"
+                    ? `Painting image ${round} of ${VARIANTS}`
+                    : "Painting"
+              }
+              sub={
+                status === "loading"
+                  ? `${Math.round(downloadFrac * 100)}%`
+                  : `step ${step} of ${STEPS}`
+              }
+            />
           </div>
         )}
         {status === "error" && (
@@ -470,7 +693,7 @@ export default function Mojikeun() {
               onClick={() => selectVariant(i)}
               aria-label={`Variation ${i + 1}`}
               className={`flex aspect-square items-center justify-center rounded-2xl border bg-card p-2 transition-colors disabled:opacity-40 ${
-                i === selected && made > 0 ? "border-accent" : "border-line hover:border-ink"
+                i === selected && made > 0 ? "border-black" : "border-line hover:border-ink"
               }`}
             >
               {v && palette ? (
@@ -509,7 +732,7 @@ export default function Mojikeun() {
                     key={t}
                     type="button"
                     onClick={() => setTool(t)}
-                    className={`rounded-full border px-4 py-2 font-display text-sm font-semibold ${
+                    className={`min-h-[44px] rounded-full border px-4 py-2.5 font-display text-sm font-semibold ${
                       tool === t ? "border-ink bg-ink text-white" : "border-line bg-card hover:border-ink"
                     }`}
                   >
@@ -520,14 +743,14 @@ export default function Mojikeun() {
                   type="button"
                   onClick={undoEdit}
                   disabled={!prevTokens}
-                  className="rounded-full border border-line bg-card px-4 py-2 font-display text-sm font-semibold disabled:opacity-40"
+                  className="min-h-[44px] rounded-full border border-line bg-card px-4 py-2.5 font-display text-sm font-semibold disabled:opacity-40"
                 >
                   Undo
                 </button>
                 <button
                   type="button"
                   onClick={clearEditor}
-                  className="rounded-full border border-line bg-card px-4 py-2 font-display text-sm font-semibold"
+                  className="min-h-[44px] rounded-full border border-line bg-card px-4 py-2.5 font-display text-sm font-semibold"
                 >
                   Clear
                 </button>
@@ -549,10 +772,10 @@ export default function Mojikeun() {
                         setTool("brush");
                       }}
                       style={{
-                        background: a === 0 ? "repeating-conic-gradient(#d8d2c6 0% 25%, #faf8f4 0% 50%) 0 0 / 8px 8px" : `rgba(${r},${g},${b},${a / 255})`,
+                        background: a === 0 ? "repeating-conic-gradient(#e5e5e5 0% 25%, #ffffff 0% 50%) 0 0 / 8px 8px" : `rgba(${r},${g},${b},${a / 255})`,
                       }}
                       className={`h-[16px] w-[16px] shrink-0 rounded-[4px] border ${
-                        colorIdx === i ? "border-accent ring-2 ring-accent" : "border-line"
+                        colorIdx === i ? "border-black ring-2 ring-black" : "border-line"
                       }`}
                     />
                   );
